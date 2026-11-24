@@ -7,6 +7,7 @@ import { spawn } from 'child_process';
 import { homedir } from 'os';
 import path from 'path';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { logger } from '../../utils/logger.js';
 import type { VaultArm } from './vault-arm.js';
 
 export const VAULT_NOTE_LIMIT = 3; // notes delivered with text
@@ -149,7 +150,8 @@ const titleLine = (n: VaultNote) => {
   return `[[${n.slug}]] — ${n.title} (${n.type}, verified ${n.verified || '—'})${stand.length ? ` — ${stand.join(' — ')}` : ''}`;
 };
 
-interface Rendered { text: string; slugs: string[] }
+// labelled: a history label stands (as the control prints it) over the text of at least one note of the block.
+interface Rendered { text: string; slugs: string[]; labelled: boolean }
 
 /** Vault root = two levels above a note path (<root>/<type>/<slug>.md); '' without any path. */
 function vaultRoot(notes: VaultNote[]): string {
@@ -237,12 +239,47 @@ function render(notes: VaultNote[], cfg: RenderConfig = GATE_CONFIG): Rendered |
   const slugs = [...head, ...list].map(n => n.slug);
   // 3. last resort: hard cut
   if (out.length > cfg.maxChars) out = out.slice(0, cfg.maxChars - CUT_MARKER.length) + CUT_MARKER;
-  return { text: out, slugs };
+  // Random comparison: the control's label, whatever the arm printed (historyLabel without arm).
+  const labelled = head.some((n, i) => texts[i] !== '' && historyLabel(n) !== '');
+  return { text: out, slugs, labelled };
+}
+
+/**
+ * Random comparison (vault-arm.ts): the arm-specific variant must never cost the delivery. When it
+ * throws (a note field that fails to read for the cut, say), the control variant of the same notes
+ * is rendered instead: the block comes as without the comparison.
+ */
+function renderForArm(notes: VaultNote[], cfg: RenderConfig): Rendered | null {
+  if (!cfg.arm) return render(notes, cfg);
+  try {
+    return render(notes, cfg);
+  } catch (err) {
+    logger.debug('HOOK', 'vault arm rendering failed, rendering as the control', {
+      arm: cfg.arm, error: err instanceof Error ? err.message : String(err),
+    });
+    return render(notes, { ...cfg, arm: null });
+  }
+}
+
+/**
+ * Random comparison: would the control have printed a "Vorgeschichte" label in the block these notes
+ * (after the once-per-segment filters) make? The same answer in every arm: it renders the control
+ * variant, so the arm that dropped the label or the text does not change it. Never throws; an error is "no".
+ */
+export function vaultLabelWouldAppear(notes: VaultNote[], textAllowed?: Set<string>, titleAllowed?: Set<string>): boolean {
+  try {
+    return render(notes, { ...GATE_CONFIG, textAllowed, titleAllowed })?.labelled ?? false;
+  } catch (err) {
+    logger.debug('HOOK', 'vault label determination failed, counting no label', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
 }
 
 /** Slugs that formatVaultNotes actually shows (notes with text and title lines). */
 export function shownVaultSlugs(notes: VaultNote[], arm?: VaultArm | null): string[] {
-  return render(notes, { ...GATE_CONFIG, arm })?.slugs ?? [];
+  return renderForArm(notes, { ...GATE_CONFIG, arm })?.slugs ?? [];
 }
 
 /** Slugs of the notes that stand in the text slot (the first VAULT_NOTE_LIMIT). */
@@ -264,7 +301,7 @@ export function vaultListSlugs(notes: VaultNote[]): string[] {
 export function formatVaultNotes(
   notes: VaultNote[], textAllowed?: Set<string>, titleAllowed?: Set<string>, arm?: VaultArm | null,
 ): string | null {
-  return render(notes, { ...GATE_CONFIG, textAllowed, titleAllowed, arm })?.text ?? null;
+  return renderForArm(notes, { ...GATE_CONFIG, textAllowed, titleAllowed, arm })?.text ?? null;
 }
 
 export interface DigestFile { file: string; notes: VaultNote[]; seen: string[] }
@@ -286,7 +323,7 @@ export function formatVaultDigest(files: DigestFile[], arm?: VaultArm | null): s
   }
   const ranked = [...merged.values()].sort((a, b) => b.files.length - a.files.length); // stable
   const filesOf = new Map(ranked.map(e => [e.note.slug, e.files]));
-  return render(ranked.map(e => e.note), {
+  return renderForArm(ranked.map(e => e.note), {
     header: hint => `Vault-Notizen aus der bisherigen Arbeit (die Sitzung wurde kompaktiert; das Gate liefert sie beim nächsten Berühren einer Datei erneut${hint ? `; ${hint}` : ''}):`,
     listHeader: 'Weitere:',
     maxChars: VAULT_DIGEST_MAX_CHARS,

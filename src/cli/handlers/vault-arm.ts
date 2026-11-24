@@ -15,6 +15,7 @@ import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { resolveDataDir } from '../../shared/paths.js';
+import { logger } from '../../utils/logger.js';
 
 export type VaultArm = 'kontrolle' | 'ohne-etikett' | 'textentzug';
 
@@ -67,18 +68,27 @@ const markerExists = (marke: string): boolean => {
   try { return marke !== '' && statSync(marke).isFile(); } catch { return false; }
 };
 
-/** Arm und Auftrag dieser Sitzung, oder null: kein Worker, keine (gültige) Konfiguration, keine session_id. */
+/**
+ * Arm und Auftrag dieser Sitzung, oder null: kein Worker, keine (gültige) Konfiguration, keine session_id.
+ * Fail-open: jeder Fehler hier (Umgebung, Konfiguration lesen, Hash, Marke) heißt "keine Zuteilung", nie eine
+ * ausbleibende Zustellung. Eine fehlende Datei ist der Normalfall vor dem Start und bleibt still.
+ */
 export function resolveVaultArm(
   sessionId: string | undefined,
   cwd: string | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): VaultArmAssignment | null {
-  if (!sessionId || !isWorkerSession(env, cwd)) return null;
   try {
+    if (!sessionId || !isWorkerSession(env, cwd)) return null;
     const cfg = readConfig();
     if (!cfg) return null;
     return { arm: vaultArmFor(sessionId, cfg, markerExists(cfg.marke)), taskId: env.ORCH_TASK_ID?.trim() ?? '' };
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logger.debug('HOOK', 'vault arm assignment failed, delivering without arm', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return null;
   }
 }

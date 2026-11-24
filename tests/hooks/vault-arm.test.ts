@@ -61,6 +61,7 @@ import { logger } from '../../src/utils/logger.js';
 
 // Dynamisch: bis das Modul steht, wird nur der Test rot, der es braucht — nicht die ganze Datei.
 const loadArm = (): Promise<any> => import('../../src/cli/handlers/vault-arm.js');
+const loadNotes = (): Promise<any> => import('../../src/cli/handlers/vault-notes.js'); // vaultLabelWouldAppear kommt mit Nachtrag A
 const ARM_FILE = resolve(import.meta.dir, '../../src/cli/handlers/vault-arm.ts');
 
 let tmpDir: string;
@@ -193,7 +194,7 @@ describe('vault arm — AK1 dauerhafte Arm-Tabelle', () => {
     setVault({ 'a.py': [note('p')] });
     await blockOf('a.py');
     const cols = query("SELECT name FROM pragma_table_info('vault_arm_deliveries')").map(r => r.name);
-    expect(cols).toEqual(['session_id', 'agent_id', 'file_path', 'arm', 'task_id', 'delivered_at_epoch']);
+    expect(cols).toEqual(['session_id', 'agent_id', 'file_path', 'arm', 'task_id', 'delivered_at_epoch', 'etikett_haette']);
   });
 
   it('AK1 eine Datenbank im alten Stand bekommt die Tabelle und behält ihre Zeilen', async () => {
@@ -219,9 +220,9 @@ describe('vault arm — AK1 dauerhafte Arm-Tabelle', () => {
     setVault({ 'a.py': [note('p')], 'b.py': [note('q')] });
     await blockOf('a.py'); // legt die Datenbank samt Tabelle an
     const w = new Database(dbPath());
-    const insert = w.query('INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch) VALUES (?,?,?,?,?,?)');
-    insert.run('s1', '', abs('alt.py'), 'kontrolle', 'alt-main', Date.now() - 30 * 86_400_000);
-    insert.run('s1', 'sub-1', abs('alt.py'), 'kontrolle', 'alt-sub', Date.now() - 30 * 86_400_000);
+    const insert = w.query('INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch, etikett_haette) VALUES (?,?,?,?,?,?,?)');
+    insert.run('s1', '', abs('alt.py'), 'kontrolle', 'alt-main', Date.now() - 30 * 86_400_000, 0);
+    insert.run('s1', 'sub-1', abs('alt.py'), 'kontrolle', 'alt-sub', Date.now() - 30 * 86_400_000, 0);
     w.close();
 
     await blockOf('b.py');                                   // räumt die drei alten Tabellen auf
@@ -555,5 +556,178 @@ describe('vault arm — AK8 Ausnahme der Pfadliste', () => {
     const out = await sessionStart('compact', 'main');
     expect(out).toContain('Text von n-ausnahme');
     expect(out).not.toContain('Text von n-research');
+  });
+});
+
+// ───────────────────── NACHTRAG A: etikett_haette ─────────────────────
+
+describe('vault arm — AK4 etikett_haette: hätte die Kontrolle in diesem Block ein Etikett gezeigt?', () => {
+  it('A1 Kontrolle: 1, wenn im Block eine Notiz mit Text ein Etikett trägt, sonst 0', async () => {
+    setVault({ 'alt.py': [ofKind('decision')], 'frisch.py': [note('f')] });
+    asWorker();
+    setArm('kontrolle');
+    expect(await blockOf('alt.py')).toContain(LABEL);
+    expect(await blockOf('frisch.py')).not.toContain('Vorgeschichte');
+    expect(armRows().map(r => [r.file_path, r.etikett_haette])).toEqual([[abs('alt.py'), 1], [abs('frisch.py'), 0]]);
+  });
+
+  it('A2 in allen drei Armen gleich bestimmt: im Etikett-Arm trotz entferntem Etikett, im Textentzug trotz gekürztem Text', async () => {
+    setVault({ 'alt.py': [ofKind('audit')], 'frisch.py': [note('f', { type: 'audit' })] });
+    asWorker();
+    for (const arm of ['kontrolle', 'ohne-etikett', 'textentzug'] as const) {
+      setArm(arm);
+      const alt = (await blockOf('alt.py', { sessionId: arm }))!;
+      await blockOf('frisch.py', { sessionId: arm });
+      expect(alt.includes('Vorgeschichte')).toBe(arm === 'kontrolle'); // nur die Kontrolle zeigt das Etikett wirklich
+      expect(armRows().filter(r => r.session_id === arm).map(r => r.etikett_haette)).toEqual([1, 0]);
+    }
+  });
+
+  it('A3 gezählt wird der Block, der kommt: eine schon gelieferte Notiz mit Etikett zählt nicht mehr', async () => {
+    setVault({ 'a.py': [ofKind('decision')], 'b.py': [ofKind('decision'), note('q')] });
+    asWorker();
+    setArm('kontrolle');
+    await blockOf('a.py');
+    const b = (await blockOf('b.py'))!;                  // n-decision wurde schon genannt, nur q kommt
+    expect(b).toContain('Text von q');
+    expect(b).not.toContain('Vorgeschichte');
+    expect(armRows().map(r => r.etikett_haette)).toEqual([1, 0]);
+  });
+
+  it('A4 eine Notiz mit Etikett ohne Text (Rangliste, leerer Text) zählt nicht', async () => {
+    setVault({
+      'liste.py': [note('a1'), note('a2'), note('a3'), ofKind('decision')], // die vierte steht nur als Titelzeile in der Rangliste
+      'leer.py': [ofKind('architecture', { text: '' })],
+    });
+    asWorker();
+    setArm('kontrolle');
+    expect(await blockOf('liste.py')).toContain('[[n-decision]]');
+    await blockOf('leer.py');
+    expect(armRows().map(r => r.etikett_haette)).toEqual([0, 0]);
+  });
+
+  it('A5 mehrere Pfade in einem Aufruf: eine Zeile je gewonnener Zustellung, alle mit dem Wert des gemeinsamen Blocks', async () => {
+    setVault({ 'a.py': [ofKind('decision')], 'b.py': [note('q')] });
+    asWorker();
+    setArm('kontrolle');
+    await fileContextHandler.execute({
+      sessionId: 's1', cwd: tmpDir, toolName: 'Read', toolInput: { filePaths: [abs('a.py'), abs('b.py')] },
+    } as any);
+    // Die Pfade laufen nebenläufig; die Reihenfolge der gewonnenen Claims ist nicht festgelegt.
+    expect(armRows().map(r => [r.file_path, r.etikett_haette]).sort())
+      .toEqual([[abs('a.py'), 1], [abs('b.py'), 1]]);
+  });
+});
+
+// ─────────────── NACHTRAG B: der neue Pfad verhindert nie die Zustellung ───────────────
+
+describe('vault arm — Fail-open: ein Fehler im neuen Pfad verhindert die Zustellung nie', () => {
+  it('B1 ein Fehler im INSERT (Tabelle fehlt) verhindert die Zustellung nicht: der Block kommt wie ohne Feature, die Claims stehen', async () => {
+    setVault({ 'a.py': [ofKind('decision')], 'b.py': [ofKind('decision')] });
+    const plain = await blockOf('b.py', { sessionId: 'plain' });  // Sitzung ohne Worker: der Block ohne Feature
+    asWorker();
+    setArm('kontrolle');
+    await blockOf('a.py', { sessionId: 'w0' });                   // legt die Datenbank samt Tabelle an
+    const d = new Database(dbPath());
+    d.run('DROP TABLE vault_arm_deliveries');                     // ab jetzt wirft der INSERT
+    d.close();
+
+    const block = await blockOf('b.py', { sessionId: 'w1' });
+
+    expect(block).toBe(plain);
+    expect(query("SELECT name FROM sqlite_master WHERE name = 'vault_arm_deliveries'")).toHaveLength(0); // der INSERT hat wirklich gefehlt
+    expect(query("SELECT * FROM vault_note_deliveries WHERE session_id = 'w1'")).toHaveLength(1);        // das bestehende Protokoll lief
+  });
+
+  it('B2 ein Fehler in resolveVaultArm (Konfiguration unlesbar) verhindert die Zustellung nicht: Gate und Digest wie ohne Feature', async () => {
+    setVault({ 'a.py': [ofKind('decision'), ofKind('audit')] });
+    const slugs = ['n-decision', 'n-audit'];
+    const plainGate = await blockOf('a.py', { sessionId: 'plain-gate' });
+    seed('plain', 'a.py', slugs);
+    const plainDigest = await sessionStart('compact', 'plain');
+    expect(plainGate).toContain('Text von n-audit');
+    expect(plainDigest).toContain('Text von n-audit');
+    asWorker();
+    const broken = [
+      () => writeConfig('{kaputt'),                                // JSON.parse wirft
+      () => { rmSync(configPath()); mkdirSync(configPath()); },    // readFileSync wirft EISDIR
+    ];
+    for (const [i, breakIt] of broken.entries()) {
+      breakIt();
+      seed(`w${i}`, 'a.py', slugs);
+      expect(await blockOf('a.py', { sessionId: `g${i}` })).toBe(plainGate);
+      expect(await sessionStart('compact', `w${i}`)).toBe(plainDigest);
+    }
+    expect(armRows()).toHaveLength(0);
+  });
+
+  it('B2 resolveVaultArm wirft nie, auch nicht bei einer Umgebung oder einem cwd, die selbst werfen', async () => {
+    const { resolveVaultArm } = await loadArm();
+    const env = { get ORCH_ROLE(): string { throw new Error('Umgebung kaputt'); } };
+    const cwd = { toString(): string { throw new Error('cwd kaputt'); } };
+    expect(resolveVaultArm('s1', '/x', env)).toBeNull();
+    expect(resolveVaultArm('s1', cwd, {})).toBeNull();
+  });
+
+  it('B3 ein Fehler in der armspezifischen Darstellung (Kürzung, Feld ausnahme) fällt auf die Darstellung der Kontrolle zurück', async () => {
+    const { formatVaultNotes, shownVaultSlugs, formatVaultDigest } = await loadNotes();
+    const bad = ofKind('audit');
+    Object.defineProperty(bad, 'ausnahme', { enumerable: true, get() { throw new Error('ausnahme kaputt'); } });
+    const notes = [bad, ofKind('decision')];
+    const control = [ofKind('audit'), ofKind('decision')];
+    const controlBlock = formatVaultNotes(control);
+    expect(controlBlock).toContain('Text von n-audit');
+    expect(formatVaultNotes(notes)).toBe(controlBlock);                                  // ohne Arm liest niemand das Feld
+    expect(formatVaultNotes(notes, undefined, undefined, 'textentzug')).toBe(controlBlock);
+    expect(shownVaultSlugs(notes, 'textentzug')).toEqual(shownVaultSlugs(control));
+    const digest = (n: unknown[], arm?: string) =>
+      formatVaultDigest([{ file: '/x/a.py', notes: n, seen: ['n-audit', 'n-decision'] }], arm);
+    expect(digest(notes, 'textentzug')).toBe(digest(control));
+  });
+
+  it('B3 im Handler: wirft die armspezifische Darstellung, kommen Gate-Block und Digest der Kontrolle', async () => {
+    const notesMod = await loadNotes();
+    const withBadField = () => {
+      const bad = ofKind('audit');
+      Object.defineProperty(bad, 'ausnahme', { enumerable: true, get() { throw new Error('ausnahme kaputt'); } });
+      return [bad, ofKind('decision')];
+    };
+    setVault({ 'a.py': [], 'b.py': [] });
+    const spy = spyOn(notesMod, 'getGoverningVaultNotes').mockImplementation(async () => withBadField());
+    try {
+      const plain = (await blockOf('a.py', { sessionId: 'plain' }))!;                // ohne Arm liest niemand das Feld
+      seed('plain-d', 'a.py', ['n-audit', 'n-decision']);
+      const plainDigest = await sessionStart('compact', 'plain-d');
+      expect(plain).toContain('Text von n-audit');
+      expect(plainDigest).toContain('Text von n-audit');
+      asWorker();
+      setArm('textentzug');                                                          // hier liest die Kürzung das Feld und wirft
+      seed('w-d', 'a.py', ['n-audit', 'n-decision']);
+      expect(await blockOf('b.py', { sessionId: 'w' })).toBe(plain);
+      expect(await sessionStart('compact', 'w-d')).toBe(plainDigest);
+      expect(armRows().map(r => r.arm)).toEqual(['textentzug']);                     // die Zuteilung selbst ging durch
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('B4 ein unbrauchbarer Wert im Feld ausnahme (alles außer true) stört die Zustellung nicht und nimmt nichts aus', async () => {
+    const junk: unknown[] = ['ja', null, {}, 1, []];
+    setVault(Object.fromEntries(junk.map((v, i) => [`j${i}.py`, [ofKind('audit', { slug: `n-j${i}`, text: `Text von n-j${i}`, ausnahme: v })]])));
+    asWorker();
+    setArm('textentzug');
+    for (const i of junk.keys()) {
+      const out = (await blockOf(`j${i}.py`, { sessionId: `j${i}` }))!;
+      expect(out).toContain(`[[n-j${i}]]`);
+      expect(out).not.toContain(`Text von n-j${i}`);
+    }
+  });
+
+  it('B5 vaultLabelWouldAppear wirft nie: ein Fehler beim Bestimmen heißt nein', async () => {
+    const { vaultLabelWouldAppear } = await loadNotes();
+    const kaputt = { slug: 'x', title: 't', get text(): string { throw new Error('kaputt'); } };
+    expect(vaultLabelWouldAppear([kaputt])).toBe(false);
+    expect(vaultLabelWouldAppear([ofKind('decision')])).toBe(true);   // Gegenprobe: die Funktion sagt auch ja
+    expect(vaultLabelWouldAppear([note('f')])).toBe(false);
   });
 });
