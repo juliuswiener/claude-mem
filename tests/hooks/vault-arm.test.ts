@@ -221,17 +221,28 @@ describe('vault arm — AK1 dauerhafte Arm-Tabelle', () => {
   it('AK1 eine Zeile über der 7-Tage-Frist überlebt eine spätere Zustellung und den Kompaktierungsschnitt', async () => {
     setVault({ 'a.py': [note('p')], 'b.py': [note('q')] });
     await blockOf('a.py'); // legt die Datenbank samt Tabelle an
+    const alt = Date.now() - 30 * 86_400_000;
     const w = new Database(dbPath());
     const insert = w.query('INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch, etikett_haette, text_entzogen) VALUES (?,?,?,?,?,?,?,?)');
-    insert.run('s1', '', abs('alt.py'), 'kontrolle', 'alt-main', Date.now() - 30 * 86_400_000, 0, 0);
-    insert.run('s1', 'sub-1', abs('alt.py'), 'kontrolle', 'alt-sub', Date.now() - 30 * 86_400_000, 0, 0);
+    insert.run('s1', '', abs('alt.py'), 'kontrolle', 'alt-main', alt, 0, 0);
+    insert.run('s1', 'sub-1', abs('alt.py'), 'kontrolle', 'alt-sub', alt, 0, 0);
+    // Dieselbe Zeit in den drei Tabellen mit Frist: der Aufräumlauf hat sichtbar etwas zu tun (sonst bewiese "bleibt stehen" nichts).
+    w.query('INSERT INTO vault_note_deliveries (session_id, agent_id, file_path, slugs, delivered_at_epoch) VALUES (?,?,?,?,?)').run('alt', '', abs('alt.py'), '["x"]', alt);
+    w.query('INSERT INTO vault_note_texts (session_id, agent_id, slug, delivered_at_epoch) VALUES (?,?,?,?)').run('alt', '', 'x', alt);
+    w.query('INSERT INTO vault_note_titles (session_id, agent_id, slug, delivered_at_epoch) VALUES (?,?,?,?)').run('alt', '', 'x', alt);
     w.close();
+    const alteZeilen = () => ['vault_note_deliveries', 'vault_note_texts', 'vault_note_titles']
+      .map(t => query(`SELECT 1 FROM ${t} WHERE session_id = 'alt'`).length);
+    expect(alteZeilen()).toEqual([1, 1, 1]);                 // Vorbedingung: die alten Zeilen stehen da
 
-    await blockOf('b.py');                                   // räumt die drei alten Tabellen auf
-    expect(query("SELECT * FROM vault_note_deliveries WHERE file_path = '" + abs('alt.py') + "'")).toHaveLength(0);
-    await resetVaultNoteDeliveries('s1');                    // der Schnitt löscht die Hauptsitzung
+    await blockOf('b.py');                                   // der Claim räumt die drei Tabellen mit Frist auf ...
+    expect(alteZeilen()).toEqual([0, 0, 0]);                 // ... das ist wirklich geschehen
+    const hauptsitzung = () => query("SELECT 1 FROM vault_note_deliveries WHERE session_id = 's1' AND agent_id = ''").length;
+    expect(hauptsitzung()).toBe(2);                          // Vorbedingung des Schnitts: a.py und b.py stehen für die Hauptsitzung da
+    await resetVaultNoteDeliveries('s1');                    // der Schnitt löscht die Hauptsitzung ...
+    expect(hauptsitzung()).toBe(0);                          // ... das ist wirklich geschehen
 
-    expect(armRows().map(r => r.task_id)).toEqual(['alt-main', 'alt-sub']);
+    expect(armRows().map(r => r.task_id)).toEqual(['alt-main', 'alt-sub']);   // und die Arm-Zeilen bleiben, obwohl beides lief
   });
 });
 
@@ -414,17 +425,40 @@ describe('vault arm — AK4 eine Zeile je Zustellung', () => {
     ]);
   });
 
-  it('AK4 verliert die Instanz den Zustell-Claim, entsteht keine Zeile; ohne Notizen und ohne Zuteilung auch nicht', async () => {
+  it('AK4 ein zweiter Read (der Kurzschluss: schon geliefert), ein Vault ohne Notiz und eine Sitzung ohne Zuteilung erzeugen keine Zeile', async () => {
     setVault({ 'a.py': [note('p')], 'leer.py': [] });
     asWorker();
     setArm('kontrolle');
     await blockOf('a.py');
-    expect(await touch('a.py')).toEqual(EMPTY);                  // zweiter Read: schon geliefert
+    expect(await touch('a.py')).toEqual(EMPTY);                  // zweiter Read: hasVaultNoteDelivery kürzt ab, der Claim kommt nicht dran
     await blockOf('leer.py');                                    // der Vault nennt keine Notiz
     expect(armRows()).toHaveLength(1);
     delete process.env.ORCH_ROLE;
     await blockOf('a.py', { sessionId: 'andere' });              // kein Worker
     expect(armRows()).toHaveLength(1);
+  });
+
+  it('AK4 verliert die Instanz den Zustell-Claim selbst (eine zweite war während der Vault-Antwort schneller), entsteht keine Zeile', async () => {
+    const notesMod = await loadNotes();
+    setVault({ 'a.py': [], 'b.py': [] });
+    asWorker();
+    setArm('kontrolle');
+    let wettlauf = true;
+    // Der Kurzschluss liegt vor der Vault-Antwort und sieht noch nichts; erst der Claim danach verliert.
+    const spy = spyOn(notesMod, 'getGoverningVaultNotes').mockImplementation(async (file: string) => {
+      if (wettlauf) claimVaultNoteDelivery('s1', '', file, ['p']);
+      return [note('p')];
+    });
+    try {
+      expect(await touch('a.py')).toEqual(EMPTY);                // Claim verloren: kein Block
+      expect(armRows()).toHaveLength(0);                         // und keine Zeile
+      expect(query('SELECT file_path FROM vault_note_deliveries')).toEqual([{ file_path: abs('a.py') }]);   // nur der Claim der anderen Instanz
+      wettlauf = false;
+      expect(await blockOf('b.py')).toContain('Text von p');     // Gegenprobe: ohne Wettlauf kommen Block und Zeile
+      expect(armRows().map(r => r.file_path)).toEqual([abs('b.py')]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('AK4 nach dem Kompaktierungsschnitt zählt die erneute Zustellung als neue Zeile', async () => {
