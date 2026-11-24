@@ -519,15 +519,25 @@ describe('vault arm — AK7 Freigabe-Marke', () => {
     expect(armRows().map(r => r.arm)).toEqual(['kontrolle', 'kontrolle', 'textentzug']);
   });
 
-  it('AK7 die Marke ist eine Datei: ein Verzeichnis oder ein leerer Pfad zählt nicht', async () => {
-    setVault({ 'a.py': [ofKind('audit')] });
+  it('AK7 die Marke ist eine Datei: leer, fehlend und Verzeichnis zählen nicht, eine Datei zählt (je Marke eine Sitzung)', async () => {
+    setVault({ 'a.py': [ofKind('audit', { ausnahme: false })] });
     asWorker();
     mkdirSync(join(tmpDir, 'ein-verzeichnis'));
-    for (const marke of [join(tmpDir, 'ein-verzeichnis'), '', join(tmpDir, 'gibt-es-nicht')]) {
+    writeFileSync(join(tmpDir, 'echte-marke'), '');
+    const faelle: [string, string, boolean][] = [   // Sitzung, Pfad der Marke, wird der Text entzogen?
+      ['leer', '', false],
+      ['fehlt', join(tmpDir, 'gibt-es-nicht'), false],
+      ['verzeichnis', join(tmpDir, 'ein-verzeichnis'), false],
+      ['datei', join(tmpDir, 'echte-marke'), true],   // Gegenprobe: die Schleife unterscheidet wirklich
+    ];
+    for (const [sitzung, marke, entzogen] of faelle) {
       writeConfig({ salt: 'test', anteile: { textentzug: 100 }, freigabe_marke: marke });
+      const out = (await blockOf('a.py', { sessionId: sitzung }))!;
+      expect([sitzung, out.includes('Text von n-audit')]).toEqual([sitzung, !entzogen]);
     }
-    expect(await blockOf('a.py')).toContain('Text von n-audit');
-    expect(armRows().map(r => r.arm)).toEqual(['kontrolle']);
+    expect(armRows().map(r => [r.session_id, r.arm])).toEqual([
+      ['leer', 'kontrolle'], ['fehlt', 'kontrolle'], ['verzeichnis', 'kontrolle'], ['datei', 'textentzug'],
+    ]);
   });
 });
 
