@@ -233,7 +233,7 @@ export const fileContextHandler: EventHandler = {
       const etikettHaette = vaultLabelWouldAppear(vaultNotes, textAllowed, titleAllowed);
       for (const { file, slugs } of wonFiles) {
         if (!slugs.some(slug => shown.has(slug))) continue;
-        recordVaultArmDelivery(input.sessionId, agentId, file, assignment.arm, assignment.taskId, etikettHaette);
+        recordVaultArmDelivery(input.sessionId, agentId, file, assignment.arm, assignment.taskId, etikettHaette, delivery.withheld);
       }
     }
     const timelines: string[] = [];

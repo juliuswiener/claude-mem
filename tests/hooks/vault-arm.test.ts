@@ -194,7 +194,7 @@ describe('vault arm — AK1 dauerhafte Arm-Tabelle', () => {
     setVault({ 'a.py': [note('p')] });
     await blockOf('a.py');
     const cols = query("SELECT name FROM pragma_table_info('vault_arm_deliveries')").map(r => r.name);
-    expect(cols).toEqual(['session_id', 'agent_id', 'file_path', 'arm', 'task_id', 'delivered_at_epoch', 'etikett_haette']);
+    expect(cols).toEqual(['session_id', 'agent_id', 'file_path', 'arm', 'task_id', 'delivered_at_epoch', 'etikett_haette', 'text_entzogen']);
   });
 
   it('AK1 eine Datenbank im alten Stand bekommt die Tabelle und behält ihre Zeilen', async () => {
@@ -220,9 +220,9 @@ describe('vault arm — AK1 dauerhafte Arm-Tabelle', () => {
     setVault({ 'a.py': [note('p')], 'b.py': [note('q')] });
     await blockOf('a.py'); // legt die Datenbank samt Tabelle an
     const w = new Database(dbPath());
-    const insert = w.query('INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch, etikett_haette) VALUES (?,?,?,?,?,?,?)');
-    insert.run('s1', '', abs('alt.py'), 'kontrolle', 'alt-main', Date.now() - 30 * 86_400_000, 0);
-    insert.run('s1', 'sub-1', abs('alt.py'), 'kontrolle', 'alt-sub', Date.now() - 30 * 86_400_000, 0);
+    const insert = w.query('INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch, etikett_haette, text_entzogen) VALUES (?,?,?,?,?,?,?,?)');
+    insert.run('s1', '', abs('alt.py'), 'kontrolle', 'alt-main', Date.now() - 30 * 86_400_000, 0, 0);
+    insert.run('s1', 'sub-1', abs('alt.py'), 'kontrolle', 'alt-sub', Date.now() - 30 * 86_400_000, 0, 0);
     w.close();
 
     await blockOf('b.py');                                   // räumt die drei alten Tabellen auf
@@ -626,6 +626,67 @@ describe('vault arm — AK4 etikett_haette: hätte die Kontrolle in diesem Block
     // Die Pfade laufen nebenläufig; die Reihenfolge der gewonnenen Claims ist nicht festgelegt.
     expect(armRows().map(r => [r.file_path, r.etikett_haette]).sort())
       .toEqual([[abs('a.py'), 1], [abs('b.py'), 1]]);
+  });
+});
+
+// ───────── M4 (Reviewer): text_entzogen — fehlt im Block bei mindestens einer Notiz der Text wegen Textentzug? ─────────
+
+describe('vault arm — M4 text_entzogen', () => {
+  const entziehbar = (kind: 'audit' | 'research', extra: Record<string, unknown> = {}) => ofKind(kind, { ausnahme: false, ...extra });
+  const entzogen = () => armRows().map(r => r.text_entzogen);
+
+  it('M4-1 nur im Arm textentzug und nur bei einer Notiz mit Text, die der Entzug trifft: 1; in den anderen Armen 0', async () => {
+    setVault({ 'a.py': [entziehbar('audit')] });
+    asWorker();
+    for (const arm of ['kontrolle', 'ohne-etikett', 'textentzug'] as const) {
+      setArm(arm);
+      await blockOf('a.py', { sessionId: arm });
+    }
+    expect(armRows().map(r => [r.arm, r.text_entzogen])).toEqual([['kontrolle', 0], ['ohne-etikett', 0], ['textentzug', 1]]);
+  });
+
+  it('M4-2 Gegenproben im Arm textentzug: Entscheidung, Architektur, ausgenommene Notiz, Research ohne Text, Notiz nur in der Rangliste: 0', async () => {
+    setVault({
+      'decision.py': [ofKind('decision')],
+      'architektur.py': [ofKind('architecture')],
+      'ausnahme.py': [entziehbar('audit', { ausnahme: true })],
+      'leer.py': [entziehbar('research', { text: '' })],
+      'liste.py': [note('a1'), note('a2'), note('a3'), entziehbar('audit')],   // die Audit-Notiz steht nur als Titelzeile in der Rangliste
+    });
+    asWorker();
+    setArm('textentzug');
+    for (const f of ['decision.py', 'architektur.py', 'ausnahme.py', 'leer.py', 'liste.py']) await blockOf(f);
+    expect(entzogen()).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it('M4-3 gezählt wird der Block, der kommt: eine schon genannte Audit-Notiz zählt nicht mehr', async () => {
+    setVault({ 'a.py': [entziehbar('audit')], 'b.py': [entziehbar('audit'), ofKind('decision')] });
+    asWorker();
+    setArm('textentzug');
+    expect(await blockOf('a.py')).not.toContain('Text von n-audit');   // Titelzeile statt Text
+    const b = (await blockOf('b.py'))!;                                 // n-audit ist genannt, nur die Entscheidung kommt
+    expect(b).toContain('Text von n-decision');
+    expect(entzogen()).toEqual([1, 0]);
+  });
+
+  it('M4-4 etikett_haette und text_entzogen sind unabhängig: Audit mit Etikett im Textentzug 1/1, im Etikett-Arm 1/0', async () => {
+    setVault({ 'a.py': [entziehbar('audit')] });
+    asWorker();
+    for (const arm of ['textentzug', 'ohne-etikett'] as const) {
+      setArm(arm);
+      await blockOf('a.py', { sessionId: arm });
+    }
+    expect(armRows().map(r => [r.arm, r.etikett_haette, r.text_entzogen])).toEqual([['textentzug', 1, 1], ['ohne-etikett', 1, 0]]);
+  });
+
+  it('M4-5 mehrere Pfade in einem Aufruf: alle Zeilen tragen den Wert des gemeinsamen Blocks', async () => {
+    setVault({ 'a.py': [entziehbar('audit')], 'b.py': [ofKind('decision')] });
+    asWorker();
+    setArm('textentzug');
+    await fileContextHandler.execute({
+      sessionId: 's1', cwd: tmpDir, toolName: 'Read', toolInput: { filePaths: [abs('a.py'), abs('b.py')] },
+    } as any);
+    expect(entzogen()).toEqual([1, 1]);
   });
 });
 

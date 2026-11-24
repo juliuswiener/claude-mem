@@ -81,6 +81,8 @@ const VAULT_TEXT_DDL = `
 // synced; ids, path and arm only, no titles and no note text. delivered_at_epoch is in ms.
 // etikett_haette: 1 when the control would have printed a "Vorgeschichte" label in this delivery's block
 // (a shown note with text and age.commits > 0), the same answer in every arm; else 0.
+// text_entzogen: 1 when the arm `textentzug` left the text of at least one note of this delivery's block out
+// (the note has text, the control would show it); 0 in every other arm and when nothing was left out.
 const VAULT_ARM_DDL = `
   CREATE TABLE IF NOT EXISTS vault_arm_deliveries (
     session_id TEXT NOT NULL,
@@ -89,13 +91,14 @@ const VAULT_ARM_DDL = `
     arm TEXT NOT NULL,
     task_id TEXT NOT NULL,
     delivered_at_epoch INTEGER NOT NULL,
-    etikett_haette INTEGER NOT NULL
+    etikett_haette INTEGER NOT NULL,
+    text_entzogen INTEGER NOT NULL
   )
 `;
 
 const INSERT_VAULT_ARM_SQL = `
-  INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch, etikett_haette)
-  VALUES (?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch, etikett_haette, text_entzogen)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 `;
 
 const CLAIM_VAULT_TEXT_SQL = `
@@ -328,6 +331,7 @@ export function claimVaultNoteDelivery(
  * Random comparison: record that (session, agent) got a vault delivery for this file in `arm`.
  * Call it only for a delivery whose claimVaultNoteDelivery was won, so one delivery is one row.
  * etikettHaette: the control would have printed a history label in the delivered block.
+ * textEntzogen: the arm `textentzug` left a note text out of the delivered block.
  * Fail-open: never throws and never delays the delivery beyond the one INSERT; a failure only
  * loses the row (debug log).
  */
@@ -338,11 +342,14 @@ export function recordVaultArmDelivery(
   arm: VaultArm,
   taskId: string,
   etikettHaette: boolean,
+  textEntzogen: boolean,
 ): void {
   try {
     const db = openGateDb();
     if (!db) return;
-    db.query(INSERT_VAULT_ARM_SQL).run(sessionId, agentId, absolutePath, arm, taskId, Date.now(), etikettHaette ? 1 : 0);
+    db.query(INSERT_VAULT_ARM_SQL).run(
+      sessionId, agentId, absolutePath, arm, taskId, Date.now(), etikettHaette ? 1 : 0, textEntzogen ? 1 : 0,
+    );
   } catch (err) {
     logger.debug('HOOK', 'vault arm delivery row failed, delivery goes on', { error: describeError(err) });
   }

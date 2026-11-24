@@ -151,7 +151,8 @@ const titleLine = (n: VaultNote) => {
 };
 
 // labelled: a history label stands (as the control prints it) over the text of at least one note of the block.
-interface Rendered { text: string; slugs: string[]; labelled: boolean }
+// withheld: the arm `textentzug` left the text of at least one note of the block out (the note has text; the control would show it).
+interface Rendered { text: string; slugs: string[]; labelled: boolean; withheld: boolean }
 
 /** Vault root = two levels above a note path (<root>/<type>/<slug>.md); '' without any path. */
 function vaultRoot(notes: VaultNote[]): string {
@@ -241,7 +242,8 @@ function render(notes: VaultNote[], cfg: RenderConfig = GATE_CONFIG): Rendered |
   if (out.length > cfg.maxChars) out = out.slice(0, cfg.maxChars - CUT_MARKER.length) + CUT_MARKER;
   // Random comparison: the control's label, whatever the arm printed (historyLabel without arm).
   const labelled = head.some((n, i) => texts[i] !== '' && historyLabel(n) !== '');
-  return { text: out, slugs, labelled };
+  const withheld = head.some(n => n.text !== '' && textWithheld(n, cfg.arm));
+  return { text: out, slugs, labelled, withheld };
 }
 
 /**
@@ -304,15 +306,18 @@ export function formatVaultNotes(
   return vaultDelivery(notes, textAllowed, titleAllowed, arm).block;
 }
 
-/** What a delivery brings: the block (null when nothing is left to show) and the slugs it actually shows. */
-export interface VaultDelivery { block: string | null; slugs: string[] }
+/**
+ * What a delivery brings: the block (null when nothing is left to show), the slugs it actually shows, and
+ * whether the arm `textentzug` left a note text out of it (withheld; false in every other arm).
+ */
+export interface VaultDelivery { block: string | null; slugs: string[]; withheld: boolean }
 
-/** formatVaultNotes plus the shown slugs of the same rendering (random comparison: which files' deliveries count). */
+/** formatVaultNotes plus the shown slugs and the withheld flag of the same rendering (random comparison). */
 export function vaultDelivery(
   notes: VaultNote[], textAllowed?: Set<string>, titleAllowed?: Set<string>, arm?: VaultArm | null,
 ): VaultDelivery {
   const r = renderForArm(notes, { ...GATE_CONFIG, textAllowed, titleAllowed, arm });
-  return { block: r?.text ?? null, slugs: r?.slugs ?? [] };
+  return { block: r?.text ?? null, slugs: r?.slugs ?? [], withheld: r?.withheld ?? false };
 }
 
 export interface DigestFile { file: string; notes: VaultNote[]; seen: string[] }
