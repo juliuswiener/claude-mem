@@ -629,6 +629,43 @@ describe('vault arm — AK4 etikett_haette: hätte die Kontrolle in diesem Block
   });
 });
 
+// ───────── M3 (Reviewer): eine Zeile nur für eine Zustellung, deren Block eine Notiz zeigt ─────────
+
+describe('vault arm — M3 keine Zeile für eine Zustellung ohne gezeigte Notiz', () => {
+  it('M3 eine schon genannte Notiz regiert eine zweite Datei: der Claim steht, der Block ist leer, keine Arm-Zeile', async () => {
+    setVault({ 'a.py': [note('p')], 'b.py': [note('p')] });
+    asWorker();
+    setArm('kontrolle');
+    expect(await blockOf('a.py')).toContain('Text von p');
+    expect(await touch('b.py')).toEqual(EMPTY);                                             // p ist genannt: nichts Neues
+    expect(query('SELECT file_path FROM vault_note_deliveries ORDER BY file_path').map(r => r.file_path))
+      .toEqual([abs('a.py'), abs('b.py')]);                                                 // das bestehende Protokoll hat beide Claims
+    expect(armRows().map(r => r.file_path)).toEqual([abs('a.py')]);                         // der Nenner zählt nur gelieferte Blöcke
+  });
+
+  it('M3 Gegenprobe: zeigt die zweite Datei eine neue Notiz, hat auch sie ihre Zeile', async () => {
+    setVault({ 'a.py': [note('p')], 'b.py': [note('p'), note('q')] });
+    asWorker();
+    setArm('kontrolle');
+    await blockOf('a.py');
+    expect(await blockOf('b.py')).toContain('Text von q');
+    expect(armRows().map(r => r.file_path)).toEqual([abs('a.py'), abs('b.py')]);
+  });
+
+  it('M3 mehrere Pfade: nur die Dateien, deren Notizen im gemeinsamen Block stehen, bekommen eine Zeile', async () => {
+    setVault({ 'x.py': [note('p')], 'a.py': [note('p')], 'b.py': [note('q')] });
+    asWorker();
+    setArm('kontrolle');
+    await blockOf('x.py');                                                                  // p ist genannt
+    const out = await fileContextHandler.execute({
+      sessionId: 's1', cwd: tmpDir, toolName: 'Read', toolInput: { filePaths: [abs('a.py'), abs('b.py')] },
+    } as any);
+    expect(out.hookSpecificOutput?.additionalContext).toContain('Text von q');
+    expect(out.hookSpecificOutput?.additionalContext).not.toContain('Text von p');
+    expect(armRows().map(r => r.file_path)).toEqual([abs('x.py'), abs('b.py')]);            // a.py: Claim gewonnen, nichts davon gezeigt
+  });
+});
+
 // ───────── M1 (Reviewer): die Arm-Tabelle gefährdet die alten Tabellen des Gates nie ─────────
 
 describe('vault arm — M1 scheitert CREATE TABLE vault_arm_deliveries, bleibt das Gate ganz', () => {

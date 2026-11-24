@@ -301,7 +301,18 @@ export function vaultListSlugs(notes: VaultNote[]): string[] {
 export function formatVaultNotes(
   notes: VaultNote[], textAllowed?: Set<string>, titleAllowed?: Set<string>, arm?: VaultArm | null,
 ): string | null {
-  return renderForArm(notes, { ...GATE_CONFIG, textAllowed, titleAllowed, arm })?.text ?? null;
+  return vaultDelivery(notes, textAllowed, titleAllowed, arm).block;
+}
+
+/** What a delivery brings: the block (null when nothing is left to show) and the slugs it actually shows. */
+export interface VaultDelivery { block: string | null; slugs: string[] }
+
+/** formatVaultNotes plus the shown slugs of the same rendering (random comparison: which files' deliveries count). */
+export function vaultDelivery(
+  notes: VaultNote[], textAllowed?: Set<string>, titleAllowed?: Set<string>, arm?: VaultArm | null,
+): VaultDelivery {
+  const r = renderForArm(notes, { ...GATE_CONFIG, textAllowed, titleAllowed, arm });
+  return { block: r?.text ?? null, slugs: r?.slugs ?? [] };
 }
 
 export interface DigestFile { file: string; notes: VaultNote[]; seen: string[] }

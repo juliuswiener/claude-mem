@@ -11,7 +11,7 @@ import path from 'path';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { claimFileContextInjection, claimVaultNoteDelivery, claimVaultNoteText, claimVaultNoteTitle, hasVaultNoteDelivery, recordVaultArmDelivery } from './file-context-dedupe.js';
-import { getGoverningVaultNotes, formatVaultNotes, shownVaultSlugs, vaultLabelWouldAppear, vaultListSlugs, vaultTextSlugs, type VaultNote } from './vault-notes.js';
+import { getGoverningVaultNotes, shownVaultSlugs, vaultDelivery, vaultLabelWouldAppear, vaultListSlugs, vaultTextSlugs, type VaultNote } from './vault-notes.js';
 import { resolveVaultArm } from './vault-arm.js';
 
 const FILE_READ_GATE_MIN_BYTES = 1_500;
@@ -183,7 +183,7 @@ export const fileContextHandler: EventHandler = {
     // the block is known. Fail-open: resolveVaultArm, the arm rendering and the row never throw.
     const assignment = resolveVaultArm(input.sessionId, input.cwd);
     const arm = assignment?.arm ?? null;
-    const wonFiles: string[] = [];
+    const wonFiles: { file: string; slugs: string[] }[] = [];
     const vaultNotesPromise = Promise.all(
       candidatePaths.map(async p => {
         const abs = path.resolve(input.cwd || process.cwd(), p);
@@ -193,7 +193,7 @@ export const fileContextHandler: EventHandler = {
         const slugs = shownVaultSlugs(notes, arm);
         if (slugs.length === 0) return [];
         if (input.sessionId && !claimVaultNoteDelivery(input.sessionId, input.agentId ?? '', abs, slugs)) return [];
-        if (assignment) wonFiles.push(abs);
+        if (assignment) wonFiles.push({ file: abs, slugs: notes.map(n => n.slug) });
         return notes;
       })
     );
@@ -222,12 +222,17 @@ export const fileContextHandler: EventHandler = {
       slug => claimVaultNoteText(input.sessionId, agentId, slug)));
     const titleAllowed = new Set(vaultListSlugs(vaultNotes).filter(
       slug => claimVaultNoteTitle(input.sessionId, agentId, slug)));
-    const vaultBlock = formatVaultNotes(vaultNotes, textAllowed, titleAllowed, arm);
-    // Random comparison: one row per delivery won above. Written only now, because "would the control have
-    // printed a label in this block" depends on what the text and title claims left in it.
+    const delivery = vaultDelivery(vaultNotes, textAllowed, titleAllowed, arm);
+    const vaultBlock = delivery.block;
+    // Random comparison: one row per delivery won above whose block shows at least one of the file's notes.
+    // A file whose notes were all named before won its claim but brought the agent nothing: no row, or the
+    // denominator per arm would count blocks that were never delivered. Written only now, because the block
+    // (and "would the control have printed a label in it") depends on what the text and title claims left.
     if (assignment && delivered) {
+      const shown = new Set(delivery.slugs);
       const etikettHaette = vaultLabelWouldAppear(vaultNotes, textAllowed, titleAllowed);
-      for (const file of wonFiles) {
+      for (const { file, slugs } of wonFiles) {
+        if (!slugs.some(slug => shown.has(slug))) continue;
         recordVaultArmDelivery(input.sessionId, agentId, file, assignment.arm, assignment.taskId, etikettHaette);
       }
     }
