@@ -40,7 +40,10 @@ export interface VaultNote {
   offene_anzahl?: number;
   alter?: { seit: string; commits: number };
   tote_muster?: { tot: number; von: number }; // Muster in applies_to, die keine versionierte Datei mehr treffen
-  ausnahme?: boolean; // applies_to zeigt auf die Pfadliste des Textentzugs (bin/context): die Notiz bleibt dort voll
+  // audit/research only, set by bin/context when the path list of the text withdrawal is loaded: true = applies_to
+  // points at the list (the note stays full), false = it does not (the arm may withdraw the text). Absent = the vault
+  // does not know (list missing, unreadable, or the computation failed): the text stays.
+  ausnahme?: boolean;
 }
 
 function run(cmd: string, args: string[], timeoutMs: number): Promise<string | null> {
@@ -173,9 +176,14 @@ interface RenderConfig {
   arm?: VaultArm | null; // random comparison; none = as before
 }
 
-/** Arm `textentzug`: an audit or research note in the text slot stands as a title line only, unless the path list exempts it. */
+/**
+ * Arm `textentzug`: an audit or research note in the text slot stands as a title line only, when the vault says
+ * explicitly that the path list does not exempt it (`ausnahme === false`). `true`, a missing field and any other
+ * value leave the text: not knowing never withdraws a text, and the protected notes (rights and guard paths) are
+ * the ones a failing list would otherwise strip.
+ */
 const textWithheld = (n: VaultNote, arm?: VaultArm | null) =>
-  arm === 'textentzug' && (n.type === 'audit' || n.type === 'research') && n.ausnahme !== true;
+  arm === 'textentzug' && (n.type === 'audit' || n.type === 'research') && n.ausnahme === false;
 
 const GATE_CONFIG: RenderConfig = {
   header: hint => `Vault-Notizen, die diese Datei regieren${hint ? ` (${hint})` : ''}:`,

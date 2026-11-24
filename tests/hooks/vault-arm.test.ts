@@ -86,6 +86,8 @@ const note = (slug: string, extra: Record<string, unknown> = {}) => ({
 /** Eine Notiz der Art `kind`, deren Pfade sich seit dem Prüfen geändert haben (das Etikett erscheint). */
 const ofKind = (kind: string, extra: Record<string, unknown> = {}) =>
   note(`n-${kind}`, { type: kind, path: `${ROOT}/${DIRS[kind]}/n-${kind}.md`, ...aged, ...extra });
+/** Audit oder Research, die der Vault ausdrücklich nicht ausnimmt (`ausnahme: false`): nur so eine Notiz verliert im Arm textentzug den Text. */
+const entziehbar = (kind: 'audit' | 'research', extra: Record<string, unknown> = {}) => ofKind(kind, { ausnahme: false, ...extra });
 
 /** Fake vault command; `byFile` maps the repo-relative file ($4) to the notes the vault returns. */
 function setVault(byFile: Record<string, unknown[]>) {
@@ -443,7 +445,7 @@ describe('vault arm — AK6 Textentzug', () => {
   const titleOnly = (kind: string) => `[[n-${kind}]] — Titel n-${kind} (${kind}, verified 2026-09-26) — 3 Commits auf diesen Pfaden seit 2026-10-06`;
 
   it('AK6 textentzug: Audit und Research stehen nur als Titelzeile, Entscheidung und Architektur bleiben voll', async () => {
-    setVault({ 'a.py': [ofKind('decision'), ofKind('architecture'), ofKind('audit')], 'b.py': [ofKind('research')] });
+    setVault({ 'a.py': [ofKind('decision'), ofKind('architecture'), entziehbar('audit')], 'b.py': [entziehbar('research')] });
     asWorker();
     setArm('textentzug');
     const a = (await blockOf('a.py'))!;
@@ -473,7 +475,7 @@ describe('vault arm — AK6 Textentzug', () => {
   });
 
   it('AK6 der Textentzug gilt auch im Kompaktierungs-Digest', async () => {
-    setVault({ 'a.py': [ofKind('decision'), ofKind('audit'), ofKind('research')] });
+    setVault({ 'a.py': [ofKind('decision'), entziehbar('audit'), entziehbar('research')] });
     asWorker();
     setArm('textentzug');
     seed('main', 'a.py', ['n-decision', 'n-audit', 'n-research']);
@@ -507,7 +509,7 @@ describe('vault arm — AK7 Freigabe-Marke', () => {
   });
 
   it('AK7 der Handler: ohne Marke volle Notizen und Arm kontrolle, mit Marke Titelzeile und Arm textentzug', async () => {
-    setVault({ 'a.py': [ofKind('audit')], 'b.py': [ofKind('audit')], 'c.py': [ofKind('audit')] });
+    setVault({ 'a.py': [entziehbar('audit')], 'b.py': [entziehbar('audit')], 'c.py': [entziehbar('audit')] });
     asWorker();
     setArm('textentzug', false);                                 // Anteil 100 %, Marke fehlt
     expect(await blockOf('a.py', { sessionId: 'a' })).toContain('Text von n-audit');
@@ -520,7 +522,7 @@ describe('vault arm — AK7 Freigabe-Marke', () => {
   });
 
   it('AK7 die Marke ist eine Datei: leer, fehlend und Verzeichnis zählen nicht, eine Datei zählt (je Marke eine Sitzung)', async () => {
-    setVault({ 'a.py': [ofKind('audit', { ausnahme: false })] });
+    setVault({ 'a.py': [entziehbar('audit')] });
     asWorker();
     mkdirSync(join(tmpDir, 'ein-verzeichnis'));
     writeFileSync(join(tmpDir, 'echte-marke'), '');
@@ -546,20 +548,19 @@ describe('vault arm — AK8 Ausnahme der Pfadliste', () => {
   const ausnahme = () => ofKind('audit', {
     slug: 'n-ausnahme', title: 'Titel n-ausnahme', text: 'Text von n-ausnahme', ausnahme: true });
 
-  it('AK8 eine Notiz mit ausnahme: true bleibt im Arm textentzug voll, eine ohne wird gekürzt', async () => {
-    setVault({ 'a.py': [ausnahme(), ofKind('research', { ausnahme: false }), ofKind('audit')] });
+  it('AK8 eine Notiz mit ausnahme: true bleibt im Arm textentzug voll, eine mit ausnahme: false wird gekürzt, eine ohne das Feld bleibt voll (H1)', async () => {
+    setVault({ 'a.py': [ausnahme(), entziehbar('research'), ofKind('audit')] });
     asWorker();
     setArm('textentzug');
     const out = (await blockOf('a.py'))!;
     expect(out).toContain('  Entschieden — ' + LABEL + ':\n    Text von n-ausnahme');
     expect(out).not.toContain('Text von n-research');
-    expect(out).not.toContain('Text von n-audit');
     expect(out).toContain('[[n-research]] — Titel n-research (research');
-    expect(out).toContain('[[n-audit]] — Titel n-audit (audit');
+    expect(out).toContain('    Text von n-audit');                  // n-audit trägt das Feld nicht: der Vault weiß es nicht, der Text bleibt
   });
 
   it('AK8 die Ausnahme gilt auch im Digest', async () => {
-    setVault({ 'a.py': [ausnahme(), ofKind('research')] });
+    setVault({ 'a.py': [ausnahme(), entziehbar('research')] });
     asWorker();
     setArm('textentzug');
     seed('main', 'a.py', ['n-ausnahme', 'n-research']);
@@ -582,7 +583,7 @@ describe('vault arm — AK4 etikett_haette: hätte die Kontrolle in diesem Block
   });
 
   it('A2 in allen drei Armen gleich bestimmt: im Etikett-Arm trotz entferntem Etikett, im Textentzug trotz gekürztem Text', async () => {
-    setVault({ 'alt.py': [ofKind('audit')], 'frisch.py': [note('f', { type: 'audit' })] });
+    setVault({ 'alt.py': [entziehbar('audit')], 'frisch.py': [note('f', { type: 'audit' })] });
     asWorker();
     for (const arm of ['kontrolle', 'ohne-etikett', 'textentzug'] as const) {
       setArm(arm);
@@ -632,7 +633,6 @@ describe('vault arm — AK4 etikett_haette: hätte die Kontrolle in diesem Block
 // ───────── M4 (Reviewer): text_entzogen — fehlt im Block bei mindestens einer Notiz der Text wegen Textentzug? ─────────
 
 describe('vault arm — M4 text_entzogen', () => {
-  const entziehbar = (kind: 'audit' | 'research', extra: Record<string, unknown> = {}) => ofKind(kind, { ausnahme: false, ...extra });
   const entzogen = () => armRows().map(r => r.text_entzogen);
 
   it('M4-1 nur im Arm textentzug und nur bei einer Notiz mit Text, die der Entzug trifft: 1; in den anderen Armen 0', async () => {
@@ -752,6 +752,60 @@ describe('vault arm — M1 scheitert CREATE TABLE vault_arm_deliveries, bleibt d
   });
 });
 
+// ───── H1 (Reviewer): der Handler entzieht den Text nur bei ausnahme === false; ein fehlendes Feld heißt: der Text bleibt ─────
+// Die Vault-Seite (bin/context, bin/test_context_ausnahme.py) setzt das Feld bei audit und research auf true oder false,
+// wenn die Pfadliste geladen ist, und lässt es weg, wenn die Liste fehlt, unlesbar ist oder die Rechnung scheitert.
+// Für den Handler sind das drei Fälle: false, true und kein Feld.
+
+describe('vault arm — H1 Textentzug nur bei ausnahme: false', () => {
+  /** Eine Audit-Notiz mit eigenem Slug; `ausnahme` weggelassen = das Feld fehlt. */
+  const audit = (slug: string, ausnahme?: unknown) => ofKind('audit', {
+    slug, title: `Titel ${slug}`, text: `Text von ${slug}`, ...(ausnahme === undefined ? {} : { ausnahme }),
+  });
+
+  it('H1-1 das Feld fehlt (Liste fehlt oder unlesbar, Fehler im Vault): der Text bleibt bei Audit und Research, text_entzogen ist 0', async () => {
+    setVault({ 'a.py': [ofKind('audit')], 'b.py': [ofKind('research')] });
+    asWorker();
+    setArm('textentzug');
+    expect(await blockOf('a.py')).toContain('    Text von n-audit');
+    expect(await blockOf('b.py')).toContain('    Text von n-research');
+    expect(armRows().map(r => [r.arm, r.text_entzogen])).toEqual([['textentzug', 0], ['textentzug', 0]]);
+  });
+
+  it('H1-2 je Notiz entschieden: true und ein fehlendes Feld bleiben voll, false wird zur Titelzeile', async () => {
+    setVault({ 'a.py': [audit('n-wahr', true), audit('n-falsch', false), audit('n-fehlt')] });
+    asWorker();
+    setArm('textentzug');
+    const out = (await blockOf('a.py'))!;
+    expect(out).toContain('    Text von n-wahr');
+    expect(out).toContain('    Text von n-fehlt');
+    expect(out).not.toContain('Text von n-falsch');
+    expect(out).toContain('[[n-falsch]] — Titel n-falsch (audit');
+    expect(armRows().map(r => r.text_entzogen)).toEqual([1]);                  // eine Notiz des Blocks hat ihren Text verloren
+  });
+
+  it('H1-3 dasselbe im Digest nach der Kompaktierung', async () => {
+    setVault({ 'a.py': [audit('n-wahr', true), audit('n-falsch', false), audit('n-fehlt')] });
+    asWorker();
+    setArm('textentzug');
+    seed('main', 'a.py', ['n-wahr', 'n-falsch', 'n-fehlt']);
+    const out = await sessionStart('compact', 'main');
+    expect(out).toContain('Text von n-wahr');
+    expect(out).toContain('Text von n-fehlt');
+    expect(out).not.toContain('Text von n-falsch');
+    expect(out).toContain('[[n-falsch]] — Titel n-falsch (audit');
+  });
+
+  it('H1-4 in kontrolle und ohne-etikett ändert das Feld nichts: auch false lässt den Text stehen', async () => {
+    setVault({ 'a.py': [audit('n-falsch', false)] });
+    asWorker();
+    for (const arm of ['kontrolle', 'ohne-etikett'] as const) {
+      setArm(arm);
+      expect(await blockOf('a.py', { sessionId: arm })).toContain('    Text von n-falsch');
+    }
+  });
+});
+
 // ─────────────── NACHTRAG B: der neue Pfad verhindert nie die Zustellung ───────────────
 
 describe('vault arm — Fail-open: ein Fehler im neuen Pfad verhindert die Zustellung nie', () => {
@@ -844,15 +898,16 @@ describe('vault arm — Fail-open: ein Fehler im neuen Pfad verhindert die Zuste
     }
   });
 
-  it('B4 ein unbrauchbarer Wert im Feld ausnahme (alles außer true) stört die Zustellung nicht und nimmt nichts aus', async () => {
-    const junk: unknown[] = ['ja', null, {}, 1, []];
-    setVault(Object.fromEntries(junk.map((v, i) => [`j${i}.py`, [ofKind('audit', { slug: `n-j${i}`, text: `Text von n-j${i}`, ausnahme: v })]])));
+  it('B4 ein unbrauchbarer Wert im Feld ausnahme (alles außer dem Wert false) stört die Zustellung nicht und entzieht nichts (H1)', async () => {
+    // Nur ausnahme === false entzieht den Text. Auch das, was nach false aussieht (0, null, 'false'), sagt nichts Ausdrückliches.
+    const faelle: [unknown, boolean][] = [['ja', false], [null, false], [{}, false], [1, false], [[], false], [0, false], ['false', false], [false, true]];
+    setVault(Object.fromEntries(faelle.map(([v], i) => [`j${i}.py`, [ofKind('audit', { slug: `n-j${i}`, text: `Text von n-j${i}`, ausnahme: v })]])));
     asWorker();
     setArm('textentzug');
-    for (const i of junk.keys()) {
+    for (const [i, [, entzogen]] of faelle.entries()) {
       const out = (await blockOf(`j${i}.py`, { sessionId: `j${i}` }))!;
       expect(out).toContain(`[[n-j${i}]]`);
-      expect(out).not.toContain(`Text von n-j${i}`);
+      expect([i, out.includes(`Text von n-j${i}`)]).toEqual([i, !entzogen]);   // false entzieht, jeder andere Wert nicht
     }
   });
 
