@@ -544,8 +544,9 @@ describe('fileContextHandler — AK5/AK6 mit Vault-Attrappe', () => {
     let dump = '';
     for (const t of tables) dump += JSON.stringify(db.query(`SELECT * FROM "${t}"`).all());
     db.close();
-    // vorher nur die Timeline-Tabelle; vault_note_titles seit dem Titel-Protokoll (einmal je Segment)
-    expect(tables).toEqual(['file_context_injections', 'vault_note_deliveries', 'vault_note_texts', 'vault_note_titles']);
+    // vorher nur die Timeline-Tabelle; vault_note_titles seit dem Titel-Protokoll (einmal je Segment);
+    // vault_arm_deliveries seit dem Zufallsvergleich (vault-arm.test.ts), hier leer
+    expect(tables).toEqual(['file_context_injections', 'vault_arm_deliveries', 'vault_note_deliveries', 'vault_note_texts', 'vault_note_titles']);
     expect(dump).toContain('regel');
     expect(dump).not.toContain('GEHEIMER-TITEL');
   });
@@ -643,7 +644,8 @@ describe('fileContextHandler — AK5/AK6 gegen den echten Vault-Befehl', () => {
     expect(await blockOf({ sessionId: 'ak6' })).toContain('[[aktiv]]');
     const after = tables();
     // vault_note_titles seit dem Titel-Protokoll (einmal je Segment); nur Slugs, wie die anderen.
-    const added = ['vault_note_deliveries', 'vault_note_texts', 'vault_note_titles'];
+    // vault_arm_deliveries seit dem Zufallsvergleich (vault-arm.test.ts): leer ohne Worker-Zuteilung, nur IDs und Arm.
+    const added = ['vault_arm_deliveries', 'vault_note_deliveries', 'vault_note_texts', 'vault_note_titles'];
     expect(after.filter(t => !before.includes(t)).sort()).toEqual(added);
     expect(after.sort()).toEqual([...before, ...added].sort());
 

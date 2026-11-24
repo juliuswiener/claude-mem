@@ -17,6 +17,7 @@ import { logger } from '../../utils/logger.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { resetVaultNoteDeliveries } from './file-context-dedupe.js';
 import { broadVaultOverview } from './vault-notes.js';
+import { resolveVaultArm } from './vault-arm.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { readStaleMarker } from '../../shared/oauth-token.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -164,7 +165,8 @@ export const contextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
     // Compaction: cut the vault-note delivery protocol and re-inject what the
     // agent had seen. Runs before every early exit below; startup/resume/clear skip it.
-    const digest = input.sessionSource === 'compact' ? await resetVaultNoteDeliveries(input.sessionId) : '';
+    const digest = input.sessionSource === 'compact'
+      ? await resetVaultNoteDeliveries(input.sessionId, resolveVaultArm(input.sessionId, input.cwd)?.arm ?? null) : '';
     // Fresh session: the notes the vault declares broad for this repo. Runs beside
     // the handler (own 3 s cap) and, like the digest, outside its early exits.
     const overview = input.sessionSource === 'startup' || input.sessionSource === 'resume' || input.sessionSource === 'clear'

@@ -189,7 +189,8 @@ describe('vault text once — AK13', () => {
     const tables = query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
       .map(r => r.name).sort();
     // vault_note_titles came with the title protocol (once per segment); slugs only, like the others.
-    expect(tables).toEqual(['file_context_injections', 'vault_note_deliveries', 'vault_note_texts', 'vault_note_titles']);
+    // vault_arm_deliveries came with the random comparison (vault-arm.test.ts); empty here, ids and arm only.
+    expect(tables).toEqual(['file_context_injections', 'vault_arm_deliveries', 'vault_note_deliveries', 'vault_note_texts', 'vault_note_titles']);
     const texts = query('SELECT * FROM vault_note_texts');
     expect(texts.map(r => r.slug).sort()).toEqual(['p', 'q']);
     expect(Object.keys(texts[0]).sort()).toEqual(['agent_id', 'delivered_at_epoch', 'session_id', 'slug']);

@@ -26,6 +26,7 @@ import { resolveDbPath } from '../../shared/paths.js';
 import { applySqliteConnectionPragmas } from '../../services/sqlite/connection.js';
 import { logger } from '../../utils/logger.js';
 import { getGoverningVaultNotes, formatVaultDigest, type DigestFile } from './vault-notes.js';
+import type { VaultArm } from './vault-arm.js';
 
 const GATE_TABLE_DDL = `
   CREATE TABLE IF NOT EXISTS file_context_injections (
@@ -72,6 +73,26 @@ const VAULT_TEXT_DDL = `
     delivered_at_epoch INTEGER NOT NULL,
     PRIMARY KEY (session_id, agent_id, slug)
   )
+`;
+
+// Random comparison (vault-arm.ts): one row per vault delivery of a worker session, with the arm that
+// session was in. Unlike every other table here this one is PERMANENT evidence: no TTL sweep, no
+// compaction cut, no primary key (a re-delivery after a compaction is a new delivery). Device-local, never
+// synced; ids, path and arm only, no titles and no note text. delivered_at_epoch is in ms.
+const VAULT_ARM_DDL = `
+  CREATE TABLE IF NOT EXISTS vault_arm_deliveries (
+    session_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    arm TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    delivered_at_epoch INTEGER NOT NULL
+  )
+`;
+
+const INSERT_VAULT_ARM_SQL = `
+  INSERT INTO vault_arm_deliveries (session_id, agent_id, file_path, arm, task_id, delivered_at_epoch)
+  VALUES (?, ?, ?, ?, ?, ?)
 `;
 
 const CLAIM_VAULT_TEXT_SQL = `
@@ -205,6 +226,7 @@ function openGateDb(): Database | null {
     opened.run(VAULT_DELIVERY_DDL);
     opened.run(VAULT_TEXT_DDL);
     opened.run(VAULT_TITLE_DDL);
+    opened.run(VAULT_ARM_DDL);
     cachedGateDb = { path: dbPath, db: opened };
     return cachedGateDb.db;
   } catch (err) {
@@ -293,6 +315,27 @@ export function claimVaultNoteDelivery(
 }
 
 /**
+ * Random comparison: record that (session, agent) got a vault delivery for this file in `arm`.
+ * Call it only after winning claimVaultNoteDelivery, so one delivery is one row. Never throws and
+ * never delays the delivery beyond the one INSERT: a failure only loses the row (debug log).
+ */
+export function recordVaultArmDelivery(
+  sessionId: string,
+  agentId: string,
+  absolutePath: string,
+  arm: VaultArm,
+  taskId: string,
+): void {
+  const db = openGateDb();
+  if (!db) return;
+  try {
+    db.query(INSERT_VAULT_ARM_SQL).run(sessionId, agentId, absolutePath, arm, taskId, Date.now());
+  } catch (err) {
+    logger.debug('HOOK', 'vault arm delivery row failed, delivery goes on', { error: describeError(err) });
+  }
+}
+
+/**
  * Atomically claim the right to deliver the TEXT of one note to
  * (session, agent). `true` = this caller delivers the text; `false` = the
  * agent already has it. Fails open (no sessionId, DB error: `true`). Call it
@@ -353,9 +396,11 @@ export function hasVaultNoteDelivery(sessionId: string, agentId: string, absolut
  * because the agent no longer has it in context. Other sessions and subagents
  * keep their rows. Returns a digest of the notes the agent had seen (the most
  * recently delivered files), or '' — the cut happens either way and no vault
- * failure escapes. Stores nothing; the digest is only returned.
+ * failure escapes. Stores nothing; the digest is only returned. The cut never
+ * touches vault_arm_deliveries (permanent evidence). arm: random-comparison arm
+ * of the session (vault-arm.ts), none = as before.
  */
-export async function resetVaultNoteDeliveries(sessionId: string): Promise<string> {
+export async function resetVaultNoteDeliveries(sessionId: string, arm: VaultArm | null = null): Promise<string> {
   if (!sessionId) return '';
   const db = openGateDb();
   if (!db) return '';
@@ -377,7 +422,7 @@ export async function resetVaultNoteDeliveries(sessionId: string): Promise<strin
       notes: await getGoverningVaultNotes(row.file_path),
       seen: JSON.parse(row.slugs) as string[],
     })));
-    return formatVaultDigest(files) ?? '';
+    return formatVaultDigest(files, arm) ?? '';
   } catch (err) {
     logger.debug('HOOK', 'vault digest failed', { error: describeError(err) });
     return '';

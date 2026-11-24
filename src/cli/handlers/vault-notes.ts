@@ -7,6 +7,7 @@ import { spawn } from 'child_process';
 import { homedir } from 'os';
 import path from 'path';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import type { VaultArm } from './vault-arm.js';
 
 export const VAULT_NOTE_LIMIT = 3; // notes delivered with text
 export const VAULT_LIST_LIMIT = 8; // further notes delivered as title lines
@@ -38,6 +39,7 @@ export interface VaultNote {
   offene_anzahl?: number;
   alter?: { seit: string; commits: number };
   tote_muster?: { tot: number; von: number }; // Muster in applies_to, die keine versionierte Datei mehr treffen
+  ausnahme?: boolean; // applies_to zeigt auf die Pfadliste des Textentzugs (bin/context): die Notiz bleibt dort voll
 }
 
 function run(cmd: string, args: string[], timeoutMs: number): Promise<string | null> {
@@ -131,8 +133,12 @@ function standParts(n: VaultNote): string[] {
   return parts;
 }
 
-/** Label of the text block when paths changed since the note was checked: the text is history, dated. */
-function historyLabel(n: VaultNote): string {
+/**
+ * Label of the text block when paths changed since the note was checked: the text is history, dated.
+ * Random comparison (vault-arm.ts): the arm `ohne-etikett` gets no label, everything else as in the control.
+ */
+function historyLabel(n: VaultNote, arm?: VaultArm | null): string {
+  if (arm === 'ohne-etikett') return '';
   const age = noteAge(n);
   return age && age.commits > 0
     ? `Vorgeschichte (Stand ${age.seit} — der Beschluss gilt; Pfade, Zeilen und Zahlen gelten für damals)` : '';
@@ -161,7 +167,12 @@ interface RenderConfig {
   suffix?: (n: VaultNote) => string; // appended to the title line of a note with text
   textAllowed?: Set<string>; // notes in the text slot outside this set are left out
   titleAllowed?: Set<string>; // notes in the list outside this set are left out
+  arm?: VaultArm | null; // random comparison; none = as before
 }
+
+/** Arm `textentzug`: an audit or research note in the text slot stands as a title line only, unless the path list exempts it. */
+const textWithheld = (n: VaultNote, arm?: VaultArm | null) =>
+  arm === 'textentzug' && (n.type === 'audit' || n.type === 'research') && n.ausnahme !== true;
 
 const GATE_CONFIG: RenderConfig = {
   header: hint => `Vault-Notizen, die diese Datei regieren${hint ? ` (${hint})` : ''}:`,
@@ -179,7 +190,7 @@ function render(notes: VaultNote[], cfg: RenderConfig = GATE_CONFIG): Rendered |
   const listed = narrow.slice(cfg.noteLimit, cfg.noteLimit + cfg.listLimit)
     .filter(n => !cfg.titleAllowed || cfg.titleAllowed.has(n.slug));
   if (head.length === 0 && listed.length === 0) return null;
-  const texts = head.map(n => (cfg.textChars && n.text.length > cfg.textChars
+  const texts = head.map(n => (textWithheld(n, cfg.arm) ? '' : cfg.textChars && n.text.length > cfg.textChars
     ? `${n.text.slice(0, cfg.textChars)}\n${CUT_MARKER}` : n.text));
   const root = vaultRoot(narrow);
   const header = cfg.header(root ? `ganze Notiz: ${root}/${VAULT_TYPE_DIRS}/<slug>.md` : '');
@@ -192,7 +203,7 @@ function render(notes: VaultNote[], cfg: RenderConfig = GATE_CONFIG): Rendered |
     head.forEach((n, i) => {
       lines.push(titleLine(n) + (cfg.suffix?.(n) ?? ''));
       if (texts[i]) {
-        const label = [n.section, historyLabel(n)].filter(Boolean).join(' — ');
+        const label = [n.section, historyLabel(n, cfg.arm)].filter(Boolean).join(' — ');
         if (label) lines.push(`  ${label}:`);
         for (const l of texts[i].split('\n')) lines.push(`    ${l}`);
       }
@@ -230,8 +241,8 @@ function render(notes: VaultNote[], cfg: RenderConfig = GATE_CONFIG): Rendered |
 }
 
 /** Slugs that formatVaultNotes actually shows (notes with text and title lines). */
-export function shownVaultSlugs(notes: VaultNote[]): string[] {
-  return render(notes)?.slugs ?? [];
+export function shownVaultSlugs(notes: VaultNote[], arm?: VaultArm | null): string[] {
+  return render(notes, { ...GATE_CONFIG, arm })?.slugs ?? [];
 }
 
 /** Slugs of the notes that stand in the text slot (the first VAULT_NOTE_LIMIT). */
@@ -248,9 +259,12 @@ export function vaultListSlugs(notes: VaultNote[]): string[] {
  * Format notes as a text block, or null when nothing (non-broad) is left.
  * textAllowed: slugs whose text may be delivered; a text-slot note outside it
  * is left out. titleAllowed: the same for the ranked list. Undefined = no filter.
+ * arm: the random-comparison arm of the session (vault-arm.ts), none = as before.
  */
-export function formatVaultNotes(notes: VaultNote[], textAllowed?: Set<string>, titleAllowed?: Set<string>): string | null {
-  return render(notes, { ...GATE_CONFIG, textAllowed, titleAllowed })?.text ?? null;
+export function formatVaultNotes(
+  notes: VaultNote[], textAllowed?: Set<string>, titleAllowed?: Set<string>, arm?: VaultArm | null,
+): string | null {
+  return render(notes, { ...GATE_CONFIG, textAllowed, titleAllowed, arm })?.text ?? null;
 }
 
 export interface DigestFile { file: string; notes: VaultNote[]; seen: string[] }
@@ -258,8 +272,9 @@ export interface DigestFile { file: string; notes: VaultNote[]; seen: string[] }
 /**
  * Digest of the notes the agent saw, merged over the working set by slug.
  * Rank: number of files the note governs (desc), then vault order. null = nothing to say.
+ * arm: the random-comparison arm of the session (vault-arm.ts), none = as before.
  */
-export function formatVaultDigest(files: DigestFile[]): string | null {
+export function formatVaultDigest(files: DigestFile[], arm?: VaultArm | null): string | null {
   const merged = new Map<string, { note: VaultNote; files: string[] }>();
   for (const { file, notes, seen } of files) {
     for (const n of narrowNotes(notes)) {
@@ -278,6 +293,7 @@ export function formatVaultDigest(files: DigestFile[]): string | null {
     noteLimit: VAULT_DIGEST_TEXT_NOTES,
     listLimit: VAULT_DIGEST_LIST_LIMIT,
     textChars: VAULT_DIGEST_TEXT_CHARS,
+    arm,
     suffix: n => {
       const f = filesOf.get(n.slug)!;
       return ` — gilt für ${f.length} Dateien: ${f.slice(0, VAULT_DIGEST_FILE_NAMES).join(', ')}${f.length > VAULT_DIGEST_FILE_NAMES ? ' …' : ''}`;

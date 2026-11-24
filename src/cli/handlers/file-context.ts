@@ -10,8 +10,9 @@ import { statSync } from 'fs';
 import path from 'path';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { getProjectContext } from '../../utils/project-name.js';
-import { claimFileContextInjection, claimVaultNoteDelivery, claimVaultNoteText, claimVaultNoteTitle, hasVaultNoteDelivery } from './file-context-dedupe.js';
+import { claimFileContextInjection, claimVaultNoteDelivery, claimVaultNoteText, claimVaultNoteTitle, hasVaultNoteDelivery, recordVaultArmDelivery } from './file-context-dedupe.js';
 import { getGoverningVaultNotes, formatVaultNotes, shownVaultSlugs, vaultListSlugs, vaultTextSlugs } from './vault-notes.js';
+import { resolveVaultArm } from './vault-arm.js';
 
 const FILE_READ_GATE_MIN_BYTES = 1_500;
 
@@ -177,15 +178,20 @@ export const fileContextHandler: EventHandler = {
     // the slugs actually shown; Read and Edit share the protocol.
     // ponytail: with several paths the merged block may rank differently than
     // the per-path slugs claimed; per-path blocks if that ever matters.
+    // Random comparison (vault-arm.ts): a worker session may sit in an arm; null = as before. Each
+    // won delivery claim leaves one permanent row (vault_arm_deliveries) with that arm.
+    const assignment = resolveVaultArm(input.sessionId, input.cwd);
+    const arm = assignment?.arm ?? null;
     const vaultNotesPromise = Promise.all(
       candidatePaths.map(async p => {
         const abs = path.resolve(input.cwd || process.cwd(), p);
         // Shortcut only (~120 ms vault call); the claim below stays authoritative.
         if (input.sessionId && hasVaultNoteDelivery(input.sessionId, input.agentId ?? '', abs)) return [];
         const notes = await getGoverningVaultNotes(abs);
-        const slugs = shownVaultSlugs(notes);
+        const slugs = shownVaultSlugs(notes, arm);
         if (slugs.length === 0) return [];
         if (input.sessionId && !claimVaultNoteDelivery(input.sessionId, input.agentId ?? '', abs, slugs)) return [];
+        if (assignment) recordVaultArmDelivery(input.sessionId, input.agentId ?? '', abs, assignment.arm, assignment.taskId);
         return notes;
       })
     );
@@ -212,7 +218,7 @@ export const fileContextHandler: EventHandler = {
       slug => claimVaultNoteText(input.sessionId, agentId, slug)));
     const titleAllowed = new Set(vaultListSlugs(vaultNotes).filter(
       slug => claimVaultNoteTitle(input.sessionId, agentId, slug)));
-    const vaultBlock = formatVaultNotes(vaultNotes, textAllowed, titleAllowed);
+    const vaultBlock = formatVaultNotes(vaultNotes, textAllowed, titleAllowed, arm);
     const timelines: string[] = [];
 
     timelineResults.forEach((result, index) => {
