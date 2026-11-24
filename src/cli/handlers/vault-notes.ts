@@ -42,7 +42,7 @@ export interface VaultNote {
   tote_muster?: { tot: number; von: number }; // Muster in applies_to, die keine versionierte Datei mehr treffen
   // audit/research only, set by bin/context when the path list of the text withdrawal is loaded: true = applies_to
   // points at the list (the note stays full), false = it does not (the arm may withdraw the text). Absent = the vault
-  // does not know (list missing, unreadable, or the computation failed): the text stays.
+  // does not know (list missing or unreadable, a dead or broken active line in it, or the computation failed): the text stays.
   ausnahme?: boolean;
 }
 

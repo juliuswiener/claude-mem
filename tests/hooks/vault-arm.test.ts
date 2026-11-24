@@ -461,6 +461,28 @@ describe('vault arm — AK4 eine Zeile je Zustellung', () => {
     }
   });
 
+  it('AK4 F3 Mehrpfad-Aufruf mit gemeinsamer Notiz, bei einer Datei geht der Claim verloren: keine Zeile für sie, eine für die andere', async () => {
+    // Im Einzelpfad maskiert der M3-Filter ein zu frühes wonFiles.push (die verlorene Datei zeigt nichts). Im Mehrpfad nicht:
+    // die andere Datei bringt die gemeinsame Notiz p in den Block, und die verlorene bekäme dann zu Unrecht eine Zeile.
+    const notesMod = await loadNotes();
+    setVault({ 'a.py': [], 'b.py': [] });
+    asWorker();
+    setArm('kontrolle');
+    const spy = spyOn(notesMod, 'getGoverningVaultNotes').mockImplementation(async (file: string) => {
+      if (file === abs('a.py')) claimVaultNoteDelivery('s1', '', file, ['p']);   // bei a.py war eine zweite Instanz schneller
+      return [note('p')];                                                         // beide Dateien nennen dieselbe Notiz
+    });
+    try {
+      const out = await fileContextHandler.execute({
+        sessionId: 's1', cwd: tmpDir, toolName: 'Read', toolInput: { filePaths: [abs('a.py'), abs('b.py')] },
+      } as any);
+      expect(out.hookSpecificOutput?.additionalContext).toContain('Text von p');   // b.py bringt p: der Block kommt
+      expect(armRows().map(r => r.file_path)).toEqual([abs('b.py')]);               // nur b.py hat seine Zeile
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('AK4 nach dem Kompaktierungsschnitt zählt die erneute Zustellung als neue Zeile', async () => {
     setVault({ 'a.py': [note('p')] });
     asWorker();
