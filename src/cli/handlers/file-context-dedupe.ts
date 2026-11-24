@@ -229,7 +229,14 @@ function openGateDb(): Database | null {
     opened.run(VAULT_DELIVERY_DDL);
     opened.run(VAULT_TEXT_DDL);
     opened.run(VAULT_TITLE_DDL);
-    opened.run(VAULT_ARM_DDL);
+    // Random comparison: its table must never cost the gate its other tables. A failure here (foreign lock
+    // beyond the busy timeout, full disk, rights) only means that no arm rows are written; the INSERT fails
+    // open as well. Without this catch openGateDb would return null and every session would lose dedupe and digest.
+    try {
+      opened.run(VAULT_ARM_DDL);
+    } catch (err) {
+      logger.debug('HOOK', 'vault arm table unavailable, no arm rows, the gate goes on', { error: describeError(err) });
+    }
     cachedGateDb = { path: dbPath, db: opened };
     return cachedGateDb.db;
   } catch (err) {

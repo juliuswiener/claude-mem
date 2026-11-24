@@ -619,6 +619,31 @@ describe('vault arm — AK4 etikett_haette: hätte die Kontrolle in diesem Block
   });
 });
 
+// ───────── M1 (Reviewer): die Arm-Tabelle gefährdet die alten Tabellen des Gates nie ─────────
+
+describe('vault arm — M1 scheitert CREATE TABLE vault_arm_deliveries, bleibt das Gate ganz', () => {
+  it('M1 ein Index trägt den Namen der Arm-Tabelle: Block, Dedupe, Claims und Digest laufen weiter, nur die Zeilen fehlen', async () => {
+    setVault({ 'a.py': [note('p')], 'b.py': [note('q')] });
+    mkdirSync(dataDir(), { recursive: true });
+    const pre = new Database(dbPath());
+    pre.run('CREATE TABLE vault_note_texts (session_id TEXT NOT NULL, agent_id TEXT NOT NULL, slug TEXT NOT NULL, delivered_at_epoch INTEGER NOT NULL, PRIMARY KEY (session_id, agent_id, slug))');
+    pre.run('CREATE INDEX vault_arm_deliveries ON vault_note_texts (slug)');   // CREATE TABLE gleichen Namens wirft jetzt
+    pre.close();
+    asWorker();
+    setArm('kontrolle');
+
+    const first = await blockOf('a.py');
+
+    expect(first).toContain('Text von p');                                                       // der Block kommt
+    expect(await touch('a.py')).toEqual(EMPTY);                                                  // Dedupe lebt: openGateDb war nicht null
+    expect(query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'vault_arm_deliveries'")).toHaveLength(0); // die DDL ist wirklich gescheitert
+    expect(query('SELECT slug FROM vault_note_texts')).toEqual([{ slug: 'p' }]);                 // die Text-Claims stehen
+    expect(query('SELECT file_path FROM vault_note_deliveries')).toEqual([{ file_path: abs('a.py') }]);
+    expect(await sessionStart('compact', 's1')).toContain('[[p]]');                              // der Digest lebt
+    expect(await blockOf('b.py')).toContain('Text von q');                                       // und die nächste Zustellung geht
+  });
+});
+
 // ─────────────── NACHTRAG B: der neue Pfad verhindert nie die Zustellung ───────────────
 
 describe('vault arm — Fail-open: ein Fehler im neuen Pfad verhindert die Zustellung nie', () => {
