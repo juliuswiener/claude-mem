@@ -442,7 +442,7 @@ export async function resetVaultNoteDeliveries(sessionId: string, arm: VaultArm 
       notes: await getGoverningVaultNotes(row.file_path),
       seen: JSON.parse(row.slugs) as string[],
     })));
-    return formatVaultDigest(files, arm) ?? '';
+    return arm === 'minimal-aus' ? '' : formatVaultDigest(files, arm) ?? '';
   } catch (err) {
     logger.debug('HOOK', 'vault digest failed', { error: describeError(err) });
     return '';

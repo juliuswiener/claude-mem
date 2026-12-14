@@ -223,7 +223,7 @@ export const fileContextHandler: EventHandler = {
     const titleAllowed = new Set(vaultListSlugs(vaultNotes).filter(
       slug => claimVaultNoteTitle(input.sessionId, agentId, slug)));
     const delivery = vaultDelivery(vaultNotes, textAllowed, titleAllowed, arm);
-    const vaultBlock = delivery.block;
+    const vaultBlock = arm === 'minimal-aus' ? null : delivery.block;
     // Random comparison: one row per delivery won above whose block shows at least one of the file's notes.
     // A file whose notes were all named before won its claim but brought the agent nothing: no row, or the
     // denominator per arm would count blocks that were never delivered. Written only now, because the block
