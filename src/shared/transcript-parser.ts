@@ -1,24 +1,79 @@
-import { readFileSync, existsSync } from 'fs';
+import { existsSync, openSync, fstatSync, readSync, closeSync } from 'fs';
 import { logger } from '../utils/logger.js';
 import { SYSTEM_REMINDER_REGEX } from '../utils/tag-stripping.js';
 
+const TAIL_WINDOW_BYTES = 1024 * 1024;
+
 /**
- * Read a transcript file once, trimmed. Returns '' (after a warn) when the
+ * Run `extract` over the end of a transcript: the last 1 MiB first, then twice
+ * as much, until `isComplete` accepts the result or the window reaches the start
+ * of the file, where the result is the one for the whole file. Returns undefined
+ * for an empty file.
+ *
+ * Callers only want the newest records, and reading a long transcript whole cost
+ * 1.2-3.5 GB per Stop hook.
+ */
+function readTranscriptTail<T>(
+  transcriptPath: string,
+  extract: (content: string) => T,
+  isComplete: (result: T) => boolean
+): T | undefined {
+  const fd = openSync(transcriptPath, 'r');
+  try {
+    const { size } = fstatSync(fd);
+    // ponytail: every window is read and parsed anew, and where the wanted record
+    // does not exist (Antigravity has no model id) the file is read whole. Teach
+    // `isComplete` the format if that ever shows up in memory.
+    for (let windowBytes = TAIL_WINDOW_BYTES; ; windowBytes *= 2) {
+      const start = Math.max(0, size - windowBytes);
+      const buffer = Buffer.allocUnsafe(size - start);
+      let filled = 0;
+      while (filled < buffer.length) {
+        const bytes = readSync(fd, buffer, filled, buffer.length - filled, start + filled);
+        if (bytes === 0) break;
+        filled += bytes;
+      }
+
+      let tail = buffer.subarray(0, filled);
+      // The window starts mid-line, maybe mid-character: drop up to the first newline.
+      if (start > 0) {
+        const newline = tail.indexOf(10);
+        tail = tail.subarray(newline < 0 ? tail.length : newline + 1);
+      }
+
+      const content = tail.toString('utf-8').trim();
+      if (content) {
+        const result = extract(content);
+        if (start === 0 || isComplete(result)) return result;
+      } else if (start === 0) {
+        return undefined;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * `readTranscriptTail` with a warn: returns undefined (after logging) when the
  * path is missing, the file does not exist, or the file is empty.
  */
-function readTranscriptOrWarn(transcriptPath: string): string {
+function readTranscriptOrWarn<T>(
+  transcriptPath: string,
+  extract: (content: string) => T,
+  isComplete: (result: T) => boolean
+): T | undefined {
   if (!transcriptPath || !existsSync(transcriptPath)) {
     logger.warn('PARSER', `Transcript path missing or file does not exist: ${transcriptPath}`);
-    return '';
+    return undefined;
   }
 
-  const content = readFileSync(transcriptPath, 'utf-8').trim();
-  if (!content) {
+  const result = readTranscriptTail(transcriptPath, extract, isComplete);
+  if (result === undefined) {
     logger.warn('PARSER', `Transcript file exists but is empty: ${transcriptPath}`);
-    return '';
   }
 
-  return content;
+  return result;
 }
 
 /**
@@ -51,9 +106,11 @@ export function extractLastMessage(
   role: 'user' | 'assistant',
   stripSystemReminders: boolean = false
 ): string {
-  const content = readTranscriptOrWarn(transcriptPath);
-  if (!content) return '';
-  return extractLastMessageFromJsonl(content, role, stripSystemReminders);
+  return readTranscriptOrWarn(
+    transcriptPath,
+    (content) => extractLastMessageFromJsonl(content, role, stripSystemReminders),
+    (text) => text.trim() !== ''
+  ) ?? '';
 }
 
 /**
@@ -65,12 +122,14 @@ export function extractLastAssistantTurn(
   transcriptPath: string,
   stripSystemReminders: boolean = false
 ): { text: string; model?: string } {
-  const content = readTranscriptOrWarn(transcriptPath);
-  if (!content) return { text: '' };
-  return {
-    text: extractLastMessageFromJsonl(content, 'assistant', stripSystemReminders),
-    model: extractLastAssistantModelFromJsonl(content),
-  };
+  return readTranscriptOrWarn(
+    transcriptPath,
+    (content) => ({
+      text: extractLastMessageFromJsonl(content, 'assistant', stripSystemReminders),
+      model: extractLastAssistantModelFromJsonl(content),
+    }),
+    (turn) => turn.text.trim() !== '' && turn.model !== undefined
+  ) ?? { text: '' };
 }
 
 /**
@@ -185,9 +244,7 @@ export function extractLastMessageFromJsonl(
  */
 export function extractLastAssistantModel(transcriptPath: string): string | undefined {
   if (!transcriptPath || !existsSync(transcriptPath)) return undefined;
-  const content = readFileSync(transcriptPath, 'utf-8').trim();
-  if (!content) return undefined;
-  return extractLastAssistantModelFromJsonl(content);
+  return readTranscriptTail(transcriptPath, extractLastAssistantModelFromJsonl, (model) => model !== undefined);
 }
 
 export function extractLastAssistantModelFromJsonl(content: string): string | undefined {
