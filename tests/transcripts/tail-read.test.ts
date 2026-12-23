@@ -38,8 +38,14 @@ const filler = (bytes: number) =>
 
 /** Run `fn` and count the bytes it read from the transcript. */
 function countingReads<T>(path: string, fn: () => T): { result: T; bytes: number } {
+  const realReadSync = fs.readSync as (...args: unknown[]) => number;
+  let calls = 0;
   const readFile = spyOn(fs, 'readFileSync');
-  const read = spyOn(fs, 'readSync');
+  const read = spyOn(fs, 'readSync').mockImplementation(((...args: unknown[]) => {
+    // A window that stops growing reads the same bytes forever: fail, don't hang.
+    expect(++calls).toBeLessThan(50);
+    return realReadSync(...args);
+  }) as typeof fs.readSync);
   try {
     const result = fn();
     let bytes = 0;
@@ -71,14 +77,18 @@ describe('transcript tail read', () => {
     // 2.5 MiB from the end: out of reach of the 1 MiB and of the 2 MiB window.
     const text = 'far back ü€😀';
     const path = transcript('far.jsonl', [
-      ...filler(WINDOW),
+      ...filler(2 * WINDOW),
       assistant(text, 'claude-far'),
       ...filler(2.5 * WINDOW),
     ]);
+    const bytes = (1 + 2 + 4) * WINDOW;
 
-    expect(extractLastAssistantTurn(path)).toEqual({ text, model: 'claude-far' });
-    expect(extractLastAssistantModel(path)).toBe('claude-far');
-    expect(extractLastMessage(path, 'assistant')).toBe(text);
+    expect(countingReads(path, () => extractLastAssistantTurn(path))).toEqual({
+      result: { text, model: 'claude-far' },
+      bytes,
+    });
+    expect(countingReads(path, () => extractLastAssistantModel(path))).toEqual({ result: 'claude-far', bytes });
+    expect(countingReads(path, () => extractLastMessage(path, 'assistant'))).toEqual({ result: text, bytes });
   });
 
   it('keeps growing until it has both the text and the model', () => {
@@ -88,7 +98,8 @@ describe('transcript tail read', () => {
       ...filler(2 * WINDOW),
       toolUse('claude-new'),
     ]);
-    expect(extractLastAssistantTurn(textFar)).toEqual({ text: 'older text', model: 'claude-new' });
+    expect(countingReads(textFar, () => extractLastAssistantTurn(textFar)).result)
+      .toEqual({ text: 'older text', model: 'claude-new' });
 
     // And the other way round: a text without a model, the model further back.
     const modelFar = transcript('model-far.jsonl', [
@@ -96,7 +107,8 @@ describe('transcript tail read', () => {
       ...filler(2 * WINDOW),
       assistant('newer text'),
     ]);
-    expect(extractLastAssistantTurn(modelFar)).toEqual({ text: 'newer text', model: 'claude-old' });
+    expect(countingReads(modelFar, () => extractLastAssistantTurn(modelFar)).result)
+      .toEqual({ text: 'newer text', model: 'claude-old' });
   });
 
   it('gets the record whole when the window edge cuts a multi-byte character', () => {
@@ -107,7 +119,8 @@ describe('transcript tail read', () => {
     const bytes = fs.readFileSync(path);
     expect(bytes[bytes.length - WINDOW] & 0xc0).toBe(0x80); // a continuation byte
 
-    expect(extractLastAssistantTurn(path)).toEqual({ text, model: 'claude-split' });
+    expect(countingReads(path, () => extractLastAssistantTurn(path)).result)
+      .toEqual({ text, model: 'claude-split' });
   });
 
   it('reads a file smaller than the window whole, first line included', () => {
