@@ -17,7 +17,7 @@ import { join } from 'path';
 import { resolveDataDir } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
 
-export type VaultArm = 'kontrolle' | 'ohne-etikett' | 'textentzug';
+export type VaultArm = 'kontrolle' | 'ohne-etikett' | 'textentzug' | 'minimal-aus';
 
 export interface ArmShares { salt: string; ohneEtikett: number; textentzug: number } // Prozent; kontrolle ist der Rest
 export interface VaultArmAssignment { arm: VaultArm; taskId: string }
@@ -79,7 +79,9 @@ export function resolveVaultArm(
   env: NodeJS.ProcessEnv = process.env,
 ): VaultArmAssignment | null {
   try {
-    if (!sessionId || !isWorkerSession(env, cwd)) return null;
+    if (!sessionId) return null;
+    if (env.ORCH_ADVICE === 'off') return { arm: 'minimal-aus', taskId: env.ORCH_TASK_ID?.trim() ?? '' };
+    if (!isWorkerSession(env, cwd)) return null;
     const cfg = readConfig();
     if (!cfg) return null;
     return { arm: vaultArmFor(sessionId, cfg, markerExists(cfg.marke)), taskId: env.ORCH_TASK_ID?.trim() ?? '' };

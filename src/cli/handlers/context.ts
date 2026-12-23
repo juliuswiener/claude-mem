@@ -169,7 +169,7 @@ export const contextHandler: EventHandler = {
       ? await resetVaultNoteDeliveries(input.sessionId, resolveVaultArm(input.sessionId, input.cwd)?.arm ?? null) : '';
     // Fresh session: the notes the vault declares broad for this repo. Runs beside
     // the handler (own 3 s cap) and, like the digest, outside its early exits.
-    const overview = input.sessionSource === 'startup' || input.sessionSource === 'resume' || input.sessionSource === 'clear'
+    const overview = process.env.ORCH_ADVICE !== 'off' && (input.sessionSource === 'startup' || input.sessionSource === 'resume' || input.sessionSource === 'clear')
       ? broadVaultOverview(input.cwd ?? process.cwd()) : Promise.resolve('');
     const result = await sessionStartContext.execute(input);
     const extra = digest || await overview;
